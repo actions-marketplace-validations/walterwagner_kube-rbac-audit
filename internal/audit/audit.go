@@ -79,12 +79,15 @@ var RuleCatalog = map[string]string{
 	"KRA004": "RBAC role grants secret read or token-minting access",
 	"KRA005": "RBAC role grants pod execution or admission webhook mutation",
 	"KRA006": "RBAC binding targets broad anonymous or authenticated group",
+	"KRA007": "ServiceAccount enables or does not disable automountServiceAccountToken",
 	"KRA101": "Container runs in privileged mode",
 	"KRA102": "Pod shares host PID, IPC, or network namespace",
 	"KRA103": "Pod mounts a hostPath volume",
 	"KRA104": "Container adds dangerous Linux capabilities",
 	"KRA105": "Container allows privilege escalation or runs as root (UID 0)",
 	"KRA106": "Workload does not opt out of automountServiceAccountToken",
+	"KRA107": "Container lacks readOnlyRootFilesystem: true or capabilities.drop: [ALL]",
+	"KRA108": "NetworkPolicy permits unrestricted wildcard ingress or egress",
 }
 
 var (
@@ -238,6 +241,10 @@ func auditObject(file string, obj *yaml.Node, opts Options) []Finding {
 		raw = auditRole(file, kind, res, obj)
 	case "ClusterRoleBinding", "RoleBinding":
 		raw = auditBinding(file, kind, res, obj)
+	case "ServiceAccount":
+		raw = auditServiceAccount(file, kind, res, obj)
+	case "NetworkPolicy":
+		raw = auditNetworkPolicy(file, kind, res, obj)
 	case "Pod":
 		if spec := mapField(obj, "spec"); spec != nil {
 			raw = auditPodSpec(file, kind, res, spec)
@@ -480,7 +487,30 @@ func auditPodSpec(file, kind, res string, spec *yaml.Node) []Finding {
 			}
 			sc := mapField(c, "securityContext")
 			if sc == nil {
+				findings = append(findings, Finding{
+					RuleID:      "KRA107",
+					Severity:    SeverityMedium,
+					File:        file,
+					Line:        c.Line,
+					Kind:        kind,
+					Resource:    res,
+					Message:     fmt.Sprintf("container %q omits securityContext (readOnlyRootFilesystem and capabilities.drop: [ALL])", cName),
+					Remediation: "Set readOnlyRootFilesystem: true and capabilities.drop: [\"ALL\"] in container securityContext.",
+				})
 				continue
+			}
+
+			if !boolField(sc, "readOnlyRootFilesystem") || !dropsAllCaps(sc) {
+				findings = append(findings, Finding{
+					RuleID:      "KRA107",
+					Severity:    SeverityMedium,
+					File:        file,
+					Line:        sc.Line,
+					Kind:        kind,
+					Resource:    res,
+					Message:     fmt.Sprintf("container %q does not enforce both readOnlyRootFilesystem: true and capabilities.drop: [ALL]", cName),
+					Remediation: "Set readOnlyRootFilesystem: true and drop ALL Linux capabilities in container securityContext.",
+				})
 			}
 
 			if priv := mapField(sc, "privileged"); priv != nil && strings.EqualFold(priv.Value, "true") {
@@ -550,6 +580,107 @@ func auditPodSpec(file, kind, res string, spec *yaml.Node) []Finding {
 	}
 
 	return findings
+}
+
+func auditServiceAccount(file, kind, res string, obj *yaml.Node) []Finding {
+	automount := mapField(obj, "automountServiceAccountToken")
+	if automount != nil && strings.EqualFold(strings.TrimSpace(automount.Value), "false") {
+		return nil
+	}
+	sev := SeverityLow
+	msg := "ServiceAccount does not explicitly disable automountServiceAccountToken"
+	line := obj.Line
+	if automount != nil {
+		line = automount.Line
+		if strings.EqualFold(strings.TrimSpace(automount.Value), "true") {
+			sev = SeverityMedium
+			msg = "ServiceAccount explicitly sets automountServiceAccountToken: true"
+		}
+	}
+	return []Finding{{
+		RuleID:      "KRA007",
+		Severity:    sev,
+		File:        file,
+		Line:        line,
+		Kind:        kind,
+		Resource:    res,
+		Message:     msg,
+		Remediation: "Set automountServiceAccountToken: false on ServiceAccounts that do not require Kubernetes API credentials.",
+	}}
+}
+
+func auditNetworkPolicy(file, kind, res string, obj *yaml.Node) []Finding {
+	spec := mapField(obj, "spec")
+	if spec == nil {
+		return nil
+	}
+	var findings []Finding
+	if ingress := mapField(spec, "ingress"); ingress != nil && ingress.Kind == yaml.SequenceNode {
+		for _, rule := range ingress.Content {
+			if rule.Kind != yaml.MappingNode {
+				continue
+			}
+			from := mapField(rule, "from")
+			if from == nil || len(from.Content) == 0 || hasEmptyMapping(from) {
+				findings = append(findings, Finding{
+					RuleID:      "KRA108",
+					Severity:    SeverityHigh,
+					File:        file,
+					Line:        rule.Line,
+					Kind:        kind,
+					Resource:    res,
+					Message:     "NetworkPolicy ingress rule permits traffic from all sources (empty/wildcard 'from')",
+					Remediation: "Restrict ingress rules to explicit podSelector, namespaceSelector, or ipBlock peers.",
+				})
+			}
+		}
+	}
+	if egress := mapField(spec, "egress"); egress != nil && egress.Kind == yaml.SequenceNode {
+		for _, rule := range egress.Content {
+			if rule.Kind != yaml.MappingNode {
+				continue
+			}
+			to := mapField(rule, "to")
+			if to == nil || len(to.Content) == 0 || hasEmptyMapping(to) {
+				findings = append(findings, Finding{
+					RuleID:      "KRA108",
+					Severity:    SeverityHigh,
+					File:        file,
+					Line:        rule.Line,
+					Kind:        kind,
+					Resource:    res,
+					Message:     "NetworkPolicy egress rule permits traffic to all destinations (empty/wildcard 'to')",
+					Remediation: "Restrict egress rules to explicit podSelector, namespaceSelector, or ipBlock peers.",
+				})
+			}
+		}
+	}
+	return findings
+}
+
+func dropsAllCaps(sc *yaml.Node) bool {
+	drop := nestedMap(sc, "capabilities", "drop")
+	if drop == nil || drop.Kind != yaml.SequenceNode {
+		return false
+	}
+	for _, n := range drop.Content {
+		if strings.EqualFold(strings.TrimSpace(n.Value), "ALL") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEmptyMapping(seq *yaml.Node) bool {
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		return false
+	}
+	for _, item := range seq.Content {
+		if item.Kind == yaml.MappingNode && len(item.Content) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func isSensitiveHostPath(raw string) bool {

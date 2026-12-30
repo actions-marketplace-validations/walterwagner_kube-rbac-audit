@@ -39,6 +39,24 @@ func TestCLIVersionAndStdinAndFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run([]string{"-format", "json", "-fail-on", "high", "-"}, stdinManifest, &out, &errBuf); code != 0 {
-		t.Fatalf("expected exit 0 when only low finding (KRA106) and -fail-on high, got %d", code)
+		t.Fatalf("expected exit 0 when only low/medium findings and -fail-on high, got %d", code)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"-format", "markdown", hardened}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0 for hardened markdown, got %d", code)
+	}
+	if !strings.Contains(out.String(), "No RBAC or Pod Security issues found") {
+		t.Fatalf("unexpected hardened markdown output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"-format", "markdown", insecure}, nil, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 for insecure markdown, got %d", code)
+	}
+	if !strings.Contains(out.String(), "| `CRITICAL` | `KRA001` |") || !strings.Contains(out.String(), "`KRA108`") {
+		t.Fatalf("unexpected insecure markdown output: %q", out.String())
 	}
 }
