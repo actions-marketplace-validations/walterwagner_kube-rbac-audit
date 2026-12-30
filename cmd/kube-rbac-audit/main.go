@@ -12,7 +12,7 @@ import (
 	"github.com/walterwagner/kube-rbac-audit/internal/sarif"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -22,7 +22,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("kube-rbac-audit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	format := fs.String("format", "text", "output format: text, json, or sarif")
+	format := fs.String("format", "text", "output format: text, json, sarif, or markdown")
 	failOn := fs.String("fail-on", "high", "minimum severity that causes exit code 1: low, medium, high, or critical")
 	ignore := fs.String("ignore", "", "comma-separated rule IDs to ignore (e.g. KRA106,KRA105)")
 	showVersion := fs.Bool("version", false, "print version and exit")
@@ -85,6 +85,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error encoding sarif: %v\n", err)
 			return 2
 		}
+	case "markdown":
+		writeMarkdown(stdout, all)
 	case "text":
 		if len(all) == 0 {
 			fmt.Fprintln(stdout, "OK: 0 RBAC or Pod Security issues found.")
@@ -98,7 +100,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		}
 	default:
-		fmt.Fprintf(stderr, "unsupported -format %q (use text, json, or sarif)\n", *format)
+		fmt.Fprintf(stderr, "unsupported -format %q (use text, json, sarif, or markdown)\n", *format)
 		return 2
 	}
 
@@ -109,4 +111,33 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+func writeMarkdown(w io.Writer, findings []audit.Finding) {
+	if len(findings) == 0 {
+		fmt.Fprintln(w, "### kube-rbac-audit")
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "No RBAC or Pod Security issues found.")
+		return
+	}
+	counts := map[audit.Severity]int{}
+	for _, f := range findings {
+		counts[f.Severity]++
+	}
+	fmt.Fprintf(w, "### kube-rbac-audit (%d critical, %d high, %d medium, %d low)\n\n",
+		counts[audit.SeverityCritical], counts[audit.SeverityHigh], counts[audit.SeverityMedium], counts[audit.SeverityLow])
+	fmt.Fprintln(w, "| Severity | Rule | Resource | Location | Message |")
+	fmt.Fprintln(w, "| --- | --- | --- | --- | --- |")
+	for _, f := range findings {
+		loc := f.File
+		if f.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", f.File, f.Line)
+		}
+		fmt.Fprintf(w, "| `%s` | `%s` | `%s/%s` | `%s` | %s |\n",
+			strings.ToUpper(string(f.Severity)), f.RuleID, escMD(f.Kind), escMD(f.Resource), escMD(loc), escMD(f.Message))
+	}
+}
+
+func escMD(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "|", "\\|"), "\n", " ")
 }

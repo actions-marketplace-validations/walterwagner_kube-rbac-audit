@@ -31,12 +31,15 @@ func TestAuditDetectsAllCoreRBACAndWorkloadRules(t *testing.T) {
 		"KRA004": false,
 		"KRA005": false,
 		"KRA006": false,
+		"KRA007": false,
 		"KRA101": false,
 		"KRA102": false,
 		"KRA103": false,
 		"KRA104": false,
 		"KRA105": false,
 		"KRA106": false,
+		"KRA107": false,
+		"KRA108": false,
 	}
 	for _, f := range findings {
 		if f.Line <= 0 {
@@ -102,6 +105,9 @@ spec:
               image: alpine:3.20
               securityContext:
                 privileged: true
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
 `
 	findings, err := AuditBytes("cronjob.yaml", []byte(manifest), Options{})
 	if err != nil {

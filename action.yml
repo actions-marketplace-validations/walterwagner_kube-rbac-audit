@@ -10,7 +10,7 @@ inputs:
     description: "Manifest file or directory to audit"
     required: true
   format:
-    description: "Output format: text, json, or sarif"
+    description: "Output format: text, json, sarif, or markdown"
     required: false
     default: "text"
   fail-on:
