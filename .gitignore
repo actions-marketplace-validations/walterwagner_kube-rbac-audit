@@ -1,0 +1,5 @@
+/kube-rbac-audit
+/kube-rbac-audit.exe
+/dist/
+*.out
+coverage.txt
